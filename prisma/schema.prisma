@@ -1,0 +1,1081 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["multiSchema", "postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  schemas    = ["iam", "platform", "catalog", "customer", "booking", "ops", "payments", "communications", "marketing", "reviews", "social", "support", "intelligence", "audit"]
+  extensions = [postgis, vector]
+}
+
+// 1) iam — Identity mapping + authorization
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  BLOCKED
+  PENDING
+
+  @@schema("iam")
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  username      String?   @unique
+  passwordHash  String?
+  
+  status        UserStatus @default(PENDING)
+  lastLoginAt   DateTime?
+  lastLoginIp   String?
+  
+  confirmed     Boolean   @default(false)
+  blocked       Boolean   @default(false)
+
+  roles         UserRole[]
+  firebaseIdentities FirebaseIdentity[]
+  socialProfile SocialProfile?
+  customer      Customer?
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@schema("iam")
+  @@map("users")
+}
+
+model IamOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("iam")
+  @@map("iam_outbox_events")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  permissions RolePermission[]
+  users       UserRole[]
+
+  @@schema("iam")
+  @@map("roles")
+}
+
+model Permission {
+  id    String   @id @default(uuid())
+  name  String   @unique
+  roles RolePermission[]
+
+  @@schema("iam")
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id])
+  permission   Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleId, permissionId])
+  @@schema("iam")
+  @@map("role_permissions")
+}
+
+model UserRole {
+  userId String
+  roleId String
+  user   User @relation(fields: [userId], references: [id])
+  role   Role @relation(fields: [roleId], references: [id])
+
+  @@id([userId, roleId])
+  @@schema("iam")
+  @@map("user_roles")
+}
+
+model FirebaseIdentity {
+  firebaseUid     String @id
+  internalUserId  String
+  user            User @relation(fields: [internalUserId], references: [id])
+
+  @@schema("iam")
+  @@map("firebase_identities")
+}
+
+// 2) platform — global configs and flags
+model FeatureFlag {
+  id    String @id @default(uuid())
+  key   String @unique
+  value Boolean @default(false)
+
+  @@schema("platform")
+  @@map("feature_flags")
+}
+
+model Config {
+  id    String @id @default(uuid())
+  key   String @unique
+  value String
+
+  @@schema("platform")
+  @@map("config")
+}
+
+model PlatformOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("platform")
+  @@map("platform_outbox_events")
+}
+
+// 3) catalog — Experiences, Geographic Truth, and Media
+enum ContentStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+
+  @@schema("catalog")
+}
+
+model Experience {
+  id                String   @id @default(uuid())
+  title             String
+  slug              String   @unique
+  shortDescription  String?
+  longDescription   String?
+  
+  status            ContentStatus @default(DRAFT)
+  publishedAt       DateTime?
+  
+  // SEO Fields
+  metaTitle         String?
+  metaDescription   String?
+  canonicalUrl      String?
+  ogImage           String?
+  
+  active            Boolean  @default(true)
+  price             Decimal? @db.Decimal(10, 2) // Default base price
+  duration          String?
+  
+  // Localization
+  translations      ExperienceTranslation[]
+  
+  itineraries       Itinerary[]
+  availabilityRules AvailabilityRule[]
+  availabilitySlots AvailabilitySlot[]
+  priceTiers        PriceTier[]
+  
+  cityId            String?
+  city              City?     @relation(fields: [cityId], references: [id])
+  hostId            String?
+  host              Host?     @relation(fields: [hostId], references: [id])
+  
+  latitude          Float?
+  longitude         Float?
+  embedding         Unsupported("vector(1536)")?
+  
+  reviews           Review[]
+  bookings          Booking[]
+  media             ExperienceMedia[]
+  
+  categories        ExperienceCategory[]
+  tags              ExperienceTag[]
+  addOns            ExperienceAddOn[]
+
+  // Aggregators
+  totalBookings     Int      @default(0)
+  totalReviews      Int      @default(0)
+  averageRating     Float    @default(0)
+  trendingIndex     Float    @default(0)
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@schema("catalog")
+  @@map("experiences")
+}
+
+model Category {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  icon        String?
+  
+  experiences ExperienceCategory[]
+
+  @@schema("catalog")
+  @@map("categories")
+}
+
+model ExperienceCategory {
+  experienceId String
+  categoryId   String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  category     Category   @relation(fields: [categoryId], references: [id])
+
+  @@id([experienceId, categoryId])
+  @@schema("catalog")
+  @@map("experience_categories")
+}
+
+model Tag {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  slug        String   @unique
+  
+  experiences ExperienceTag[]
+
+  @@schema("catalog")
+  @@map("tags")
+}
+
+model ExperienceTag {
+  experienceId String
+  tagId        String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  tag          Tag        @relation(fields: [tagId], references: [id])
+
+  @@id([experienceId, tagId])
+  @@schema("catalog")
+  @@map("experience_tags")
+}
+
+model AddOn {
+  id           String   @id @default(uuid())
+  name         String
+  description  String?
+  price        Decimal  @db.Decimal(10, 2)
+  active       Boolean  @default(true)
+  
+  experiences  ExperienceAddOn[]
+  bookingAddOns BookingAddOn[]
+
+  @@schema("catalog")
+  @@map("add_ons")
+}
+
+model ExperienceAddOn {
+  experienceId String
+  addOnId      String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  addOn        AddOn      @relation(fields: [addOnId], references: [id])
+
+  @@id([experienceId, addOnId])
+  @@schema("catalog")
+  @@map("experience_add_ons")
+}
+
+model ExperienceTranslation {
+  id                String   @id @default(uuid())
+  experienceId      String
+  experience        Experience @relation(fields: [experienceId], references: [id])
+  
+  languageCode      String   // en, fr, es
+  title             String
+  shortDescription  String?
+  longDescription   String?
+  
+  metaTitle         String?
+  metaDescription   String?
+
+  @@unique([experienceId, languageCode])
+  @@schema("catalog")
+  @@map("experience_translations")
+}
+
+model AvailabilityRule {
+  id           String     @id @default(uuid())
+  experienceId String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  
+  dayOfWeek    Int?       // 0-6 (Sun-Sat), null for "any day"
+  startTime    String?    // "09:00"
+  capacity     Int?       // Standard capacity per slot
+  
+  startDate    DateTime?  // Range when this rule applies
+  endDate      DateTime?
+
+  @@schema("catalog")
+  @@map("availability_rules")
+}
+
+model AvailabilitySlot {
+  id           String     @id @default(uuid())
+  experienceId String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  
+  startTime    DateTime
+  endTime      DateTime
+  
+  maxCapacity     Int
+  currentBooked   Int        @default(0)
+  priceAtTime     Decimal    @db.Decimal(10, 2)
+  
+  status       String     @default("OPEN") // OPEN, FULL, LOCKED, CANCELLED
+
+  @@schema("catalog")
+  @@map("availability_slots")
+}
+
+model PriceTier {
+  id           String     @id @default(uuid())
+  experienceId String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  
+  name         String     // Adult, Child, Senior
+  price        Decimal    @db.Decimal(10, 2)
+  minAge       Int?
+  maxAge       Int?
+  
+  @@schema("catalog")
+  @@map("price_tiers")
+}
+
+model Itinerary {
+  id           String     @id @default(uuid())
+  experienceId String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  content      Json?
+
+  @@schema("catalog")
+  @@map("itineraries")
+}
+
+model Country {
+  id   String @id @default(uuid())
+  name String @unique
+  code String @unique // e.g., 'US', 'CA'
+  regions Region[]
+
+  @@schema("catalog")
+  @@map("countries")
+}
+
+model Region {
+  id        String  @id @default(uuid())
+  name      String
+  countryId String
+  country   Country @relation(fields: [countryId], references: [id])
+  cities    City[]
+
+  @@schema("catalog")
+  @@map("regions")
+}
+
+model City {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String?   @unique
+  regionId    String
+  region      Region   @relation(fields: [regionId], references: [id])
+  
+  metaTitle       String?
+  metaDescription String?
+  
+  latitude    Float?
+  longitude   Float?
+  
+  experiences Experience[]
+
+  @@schema("catalog")
+  @@map("cities")
+}
+
+model MediaAsset {
+  id          String   @id @default(uuid())
+  fileName    String
+  url         String
+  mimeType    String
+  sizeBytes   Int?
+  width       Int?
+  height      Int?
+  altText     String?
+  caption     String?
+  formats     Json?    // Thumbnails
+  provider    String?  // Cloudinary/S3
+  createdAt   DateTime @default(now())
+
+  experiences ExperienceMedia[]
+
+  @@schema("catalog")
+  @@map("media_assets")
+}
+
+model ExperienceMedia {
+  experienceId String
+  mediaId      String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  media        MediaAsset @relation(fields: [mediaId], references: [id])
+  order        Int        @default(0)
+
+  @@id([experienceId, mediaId])
+  @@schema("catalog")
+  @@map("experience_media")
+}
+
+model CatalogOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("catalog")
+  @@map("catalog_outbox_events")
+}
+
+// 5) customer — Travelers / profiles / preferences / consent
+model Customer {
+  id      String @id @default(uuid())
+  email   String @unique
+  
+  // Link to IAM User (Optional for guest checkouts)
+  userId  String? @unique
+  user    User?   @relation(fields: [userId], references: [id])
+
+  profile CustomerProfile?
+  
+  consentHistory CustomerConsent[]
+  bookings       Booking[]
+
+  @@schema("customer")
+  @@map("customers")
+}
+
+model CustomerProfile {
+  id         String   @id @default(uuid())
+  customerId String   @unique
+  customer   Customer @relation(fields: [customerId], references: [id])
+  firstName  String?
+  lastName   String?
+  
+  // Preference Vectors for Intelligence
+  preferences Json? // Store categories of interest, budget ranges, etc.
+
+  @@schema("customer")
+  @@map("customer_profiles")
+}
+
+model CustomerConsent {
+  id         String   @id @default(uuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  
+  type       String   // GDPR, CASL, MARKETING, TERMS
+  status     Boolean
+  timestamp  DateTime @default(now())
+  ipAddress  String?
+  
+  @@schema("customer")
+  @@map("customer_consent")
+}
+
+model CustomerOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("customer")
+  @@map("customer_outbox_events")
+}
+
+// 6) booking — Booking lifecycle + state machine
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  REFUNDED
+
+  @@schema("booking")
+}
+
+model Booking {
+  id                String   @id @default(uuid())
+  bookingReference  String   @unique
+  customerId        String?
+  customer          Customer? @relation(fields: [customerId], references: [id])
+  experienceId      String
+  experience        Experience @relation(fields: [experienceId], references: [id])
+  status            BookingStatus @default(PENDING)
+  totalPaid         Decimal   @db.Decimal(10, 2)
+  currency          String    @default("USD")
+  
+  adults            Int       @default(1)
+  children          Int       @default(0)
+  infants           Int       @default(0)
+  
+  date              DateTime
+  pickupLocation    String?
+  pickupTime        DateTime?
+  
+  answers           BookingAnswer[]
+  addOns            BookingAddOn[]
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@schema("booking")
+  @@map("bookings")
+}
+
+model BookingAddOn {
+  id         String   @id @default(uuid())
+  bookingId  String
+  booking    Booking  @relation(fields: [bookingId], references: [id])
+  addOnId    String
+  addOn      AddOn    @relation(fields: [addOnId], references: [id])
+  quantity   Int      @default(1)
+  priceAtTime Decimal  @db.Decimal(10, 2)
+
+  @@schema("booking")
+  @@map("booking_add_ons")
+}
+
+model BookingAnswer {
+  id         String   @id @default(uuid())
+  bookingId  String
+  booking    Booking  @relation(fields: [bookingId], references: [id])
+  question   String
+  answer     String
+
+  @@schema("booking")
+  @@map("booking_answers")
+}
+
+model BookingOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("booking")
+  @@map("booking_outbox_events")
+}
+
+// 7) ops — Host onboarding + approvals
+enum HostStatus {
+  PENDING_DRAFT
+  UNDER_REVIEW
+  APPROVED
+  SUSPENDED
+  REJECTED
+
+  @@schema("ops")
+}
+
+model Host {
+  id          String   @id @default(uuid())
+  email       String   @unique
+  name        String
+  status      HostStatus @default(PENDING_DRAFT)
+  active      Boolean  @default(true)
+  profile     HostProfile?
+  experiences Experience[]
+  payouts     Payout[]
+  guides      Guide[]
+
+  @@schema("ops")
+  @@map("hosts")
+}
+
+model HostProfile {
+  id           String @id @default(uuid())
+  hostId       String @unique
+  host         Host   @relation(fields: [hostId], references: [id])
+  bio          String?
+  
+  // KYC / Onboarding
+  phoneNumber    String?
+  address        String?
+  taxId          String?
+  idDocumentUrl  String? // CNIC or Passport
+  businessDocsUrl String?
+  verifiedAt     DateTime?
+  
+  @@schema("ops")
+  @@map("host_profiles")
+}
+
+model Guide {
+  id          String   @id @default(uuid())
+  hostId      String
+  host        Host   @relation(fields: [hostId], references: [id])
+  firstName   String
+  lastName    String
+  email       String?
+  phone       String?
+  active      Boolean  @default(true)
+  rating      Float?
+  
+  @@schema("ops")
+  @@map("guides")
+}
+
+model BlackoutDate {
+  id           String   @id @default(uuid())
+  experienceId String?
+  hostId       String?
+  date         DateTime
+  reason       String?
+
+  @@schema("ops")
+  @@map("blackout_dates")
+}
+
+model ManifestSlot {
+  id           String   @id @default(uuid())
+  experienceId String
+  date         DateTime
+  startTime    String
+  currentCapacity Int
+  maxCapacity     Int
+  
+  status       String   @default("OPEN") // OPEN, FULL, CANCELLED
+
+  @@schema("ops")
+  @@map("manifest_slots")
+}
+
+model OpsOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("ops")
+  @@map("ops_outbox_events")
+}
+
+// 8) payments — Financial records
+model Payment {
+  id              String   @id @default(uuid())
+  bookingId       String?
+  amount          Decimal  @db.Decimal(10, 2)
+  status          String
+  provider        String?  // stripe, paypal, etc.
+  providerRef     String?
+  createdAt       DateTime @default(now())
+  
+  refunds         Refund[]
+
+  @@schema("payments")
+  @@map("payments")
+}
+
+model Refund {
+  id              String   @id @default(uuid())
+  paymentId       String
+  payment         Payment  @relation(fields: [paymentId], references: [id])
+  amount          Decimal  @db.Decimal(10, 2)
+  reason          String?
+  status          String   @default("PENDING")
+  createdAt       DateTime @default(now())
+
+  @@schema("payments")
+  @@map("refunds")
+}
+
+model Payout {
+  id              String   @id @default(uuid())
+  hostId          String
+  host            Host     @relation(fields: [hostId], references: [id])
+  amount          Decimal  @db.Decimal(10, 2)
+  currency        String   @default("USD")
+  status          String   // PENDING, PAID, FAILED
+  providerRef     String?
+  paidAt          DateTime?
+  createdAt       DateTime @default(now())
+
+  @@schema("payments")
+  @@map("payouts")
+}
+
+model PaymentOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("payments")
+  @@map("payments_outbox_events")
+}
+
+// 9) communications — SendGrid/Twilio/FCM orchestration
+model MessageTemplate {
+  id      String @id @default(uuid())
+  name    String @unique
+  subject String?
+  body    String // HTML or text
+
+  @@schema("communications")
+  @@map("message_templates")
+}
+
+model CommunicationLog {
+  id              String   @id @default(uuid())
+  templateId      String?
+  recipient       String
+  channel         String   // EMAIL, SMS, PUSH
+  status          String   // SENT, DELIVERED, FAILED
+  providerRef     String?  // SendGrid msg ID
+  error           String?
+  createdAt       DateTime @default(now())
+
+  @@schema("communications")
+  @@map("communication_logs")
+}
+
+model CommunicationsOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("communications")
+  @@map("communications_outbox_events")
+}
+
+// 10) marketing — promos, blogs, attribution
+model Blog {
+  id              String   @id @default(uuid())
+  title           String
+  
+  // Localization (or simplified fallback)
+  language        String   @default("en")
+  
+  slug            String   @unique
+  content         String   @db.Text
+  excerpt         String?
+  
+  status          ContentStatus @default(DRAFT)
+  publishedAt     DateTime?
+  
+  // SEO
+  metaTitle       String?
+  metaDescription String?
+  canonicalUrl    String?
+  
+  author          String?
+  categoryId      String?
+  category        BlogCategory? @relation(fields: [categoryId], references: [id])
+  
+  embedding       Unsupported("vector(1536)")?
+
+  @@schema("marketing")
+  @@map("blogs")
+}
+
+model BlogCategory {
+  id    String @id @default(uuid())
+  name  String @unique
+  slug  String @unique
+  blogs Blog[]
+
+  @@schema("marketing")
+  @@map("blog_categories")
+}
+
+enum PromoType {
+  PERCENTAGE
+  FIXED
+
+  @@schema("marketing")
+}
+
+model PromoCode {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  discount  Decimal  @db.Decimal(10, 2)
+  type      PromoType
+  active    Boolean  @default(true)
+  expiresAt DateTime?
+  
+  usageCount Int      @default(0)
+  usages     PromoCodeUsage[]
+
+  @@schema("marketing")
+  @@map("promo_codes")
+}
+
+model PromoCodeUsage {
+  id          String   @id @default(uuid())
+  promoCodeId String
+  promoCode   PromoCode @relation(fields: [promoCodeId], references: [id])
+  bookingId   String   @unique
+  customerId  String?
+  usedAt      DateTime @default(now())
+
+  @@schema("marketing")
+  @@map("promo_code_usages")
+}
+
+model Affiliate {
+  id          String   @id @default(uuid())
+  name        String
+  code        String   @unique
+  commissionPct Decimal @default(0)
+  active      Boolean  @default(true)
+  
+  @@schema("marketing")
+  @@map("affiliates")
+}
+
+// 11) reviews — reputation + scoring
+enum ReviewStatus {
+  PENDING
+  PUBLISHED
+  REJECTED
+
+  @@schema("reviews")
+}
+
+model Review {
+  id           String   @id @default(uuid())
+  experienceId String
+  experience   Experience @relation(fields: [experienceId], references: [id])
+  rating       Int
+  comment      String?  @db.Text
+  status       ReviewStatus @default(PENDING)
+  authorName   String?
+  source       String?  // OTA, direct, etc.
+  createdAt    DateTime @default(now())
+
+  @@schema("reviews")
+  @@map("reviews")
+}
+
+model MarketingOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("marketing")
+  @@map("marketing_outbox_events")
+}
+
+model ReviewsOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("reviews")
+  @@map("reviews_outbox_events")
+}
+
+// 12) social — likes, follows, bookmarks
+model SocialAction {
+  id         String   @id @default(uuid())
+  userId     String   // Reference to iam.User.id
+  type       String   // LIKE, BOOKMARK, FOLLOW
+  entityType String   // experience, blog
+  entityId   String
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, type, entityType, entityId])
+  @@schema("social")
+  @@map("social_actions")
+}
+
+model SocialOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("social")
+  @@map("social_outbox_events")
+}
+
+// 12) social profiles
+model SocialProfile {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  bio            String?
+  avatarUrl      String?
+  tiktokUrl      String?
+  instagramUrl   String?
+  
+  followerCount  Int @default(0)
+  followingCount Int @default(0)
+
+  // Aggregators (Host Performance)
+  averageRating  Float @default(0)
+  totalReviews   Int   @default(0)
+  engagementScore Float @default(0)
+
+  @@schema("social")
+  @@map("profiles_public")
+}
+
+model SocialComment {
+  id         String   @id @default(uuid())
+  userId     String   
+  entityType String   // experience, blog, post
+  entityId   String
+  
+  body       String   @db.Text
+  status     String   @default("APPROVED") // PENDING, APPROVED, HIDDEN
+  
+  parentId   String?
+  parent     SocialComment? @relation("Replies", fields: [parentId], references: [id])
+  replies    SocialComment[] @relation("Replies")
+
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@schema("social")
+  @@map("social_comments")
+}
+
+// 13) support — customer support
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+
+  @@schema("support")
+}
+
+enum TicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+
+  @@schema("support")
+}
+
+model Ticket {
+  id        String   @id @default(uuid())
+  subject   String
+  status    TicketStatus   @default(OPEN)
+  priority  TicketPriority @default(NORMAL)
+  
+  customerId String?
+  bookingId  String?
+  
+  messages  TicketMessage[]
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@schema("support")
+  @@map("tickets")
+}
+
+model TicketMessage {
+  id        String   @id @default(uuid())
+  ticketId  String
+  ticket    Ticket   @relation(fields: [ticketId], references: [id])
+  
+  senderType String  // CUSTOMER, STAFF, SYSTEM
+  senderId   String? 
+  body       String  @db.Text
+  createdAt  DateTime @default(now())
+
+  @@schema("support")
+  @@map("ticket_messages")
+}
+
+model SupportOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("support")
+  @@map("support_outbox_events")
+}
+
+// 15) intelligence — AI artifacts
+model PromptTemplate {
+  id   String @id @default(uuid())
+  name String @unique
+  text String @db.Text
+
+  @@schema("intelligence")
+  @@map("prompt_templates")
+}
+
+model RankingSignal {
+  id           String @id @default(uuid())
+  entityType   String // experience, blog
+  entityId     String
+  score        Float
+  signalType   String // popularity, quality, user_similarity, regional_trend
+  
+  regionId     String? // For regional algorithms
+  
+  @@schema("intelligence")
+  @@map("ranking_signals")
+}
+
+model IntelligenceOutbox {
+  id          String   @id @default(uuid())
+  eventType   String
+  payload     Json
+  processed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  processedAt DateTime?
+
+  @@schema("intelligence")
+  @@map("intelligence_outbox_events")
+}
+
+// 14) audit — cross-cutting “who changed what”
+model AuditLog {
+  id            String   @id @default(uuid())
+  timestamp     DateTime @default(now())
+  
+  actorType     String   // SYSTEM, USER, ADMIN
+  actorId       String?  // Reference to iam.User.id
+  
+  entity        String
+  entityId      String
+  action        String   // CREATE, UPDATE, DELETE, etc.
+  
+  before        Json?
+  after         Json?
+  correlationId String?  // For tracing across modules
+
+  @@schema("audit")
+  @@map("audit_logs")
+}
